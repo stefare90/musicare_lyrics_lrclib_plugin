@@ -1,0 +1,11 @@
+{
+    "id": "org.musicare.lyrics.lrclib",
+    "packageId": "musicare_lyrics_lrclib_plugin",
+    "type": "lyrics",
+    "name": "LRCLIB Lyrics",
+    "version": "1.0.0",
+    "pluginSdkVersion": "1.0.0",
+    "author": "MusicAre Team",
+    "description": "Synchronized and plain lyrics from LRCLIB, plus on-demand translation.",
+    "repository": "https://github.com/stefare90/musicare_lyrics_lrclib_plugin"
+}
