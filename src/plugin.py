@@ -9,7 +9,7 @@ from .service.translator import TRANSLATE_RATE_LIMITS, Translator
 
 PLUGIN_ID = "org.musicare.lyrics.lrclib"
 PLUGIN_NAME = "LRCLIB Lyrics"
-PLUGIN_VERSION = "1.0.0"
+PLUGIN_VERSION = "1.0.1"
 USER_AGENT = (
     f"MusicAreLyricsLRCLIB/{PLUGIN_VERSION} "
     "( https://github.com/stefare90/musicare_lyrics_lrclib_plugin )"
