@@ -11,6 +11,12 @@ Lyrics is its own plugin type, not a metadata domain: LRCLIB and the translator 
 MusicBrainz, the metadata contract stays at `8.0.0`, and the slot is **optional** in the
 app (an app with no lyrics plugin keeps working and answers `unsupported`).
 
+## License
+
+**GPL-3.0-only** (see [`LICENSE`](LICENSE)): free and open source, commercial use is
+allowed, and anyone distributing the plugin or modified versions must publish the source
+under the same license.
+
 ## Requirements
 
 - **100% Pure-Python**: no native extension (`.so`, `.pyd`, `.dylib`, `.dll`) and no
@@ -33,7 +39,7 @@ src/
 │   └── lrc.py       # parse/format LRC (the provider's format, not the contract's)
 ├── service/
 │   ├── lrclib.py    # /api/get, one bounded /api/search fallback, session cache
-│   └── translator.py# unofficial Google endpoint, document batches, alignment check
+│   └── translator.py# unofficial Google endpoint, whole-song block + structure check
 └── segments/
     └── lyrics.py    # ILyrics: get_lyrics, translate, languages
 test/                # pytest suite (offline by default, live tests behind -m live)
@@ -102,16 +108,17 @@ How alignment is kept:
 
 1. only the representation the host shows is translated (the synchronized lines when there
    are any, otherwise the plain text); the other is returned untouched;
-2. the **whole LRC document travels with its markers** (~15 lines per GET batch); empty
-   lines are not sent and stay empty;
-3. the answer is re-parsed and its marker sequence must be **identical** to the sent one
-   (count, values, order). The translated text is then reassociated **by timestamp**, never
-   by position;
-4. a missing, duplicated or reformatted marker degrades **that block** to line-by-line
-   translation; if a line still comes back empty, the call fails with `internal`. A
-   shortened or realigned result is never returned;
-5. when the detected language equals the target, the text is left unchanged;
-6. results are cached in memory per `(text, target)`.
+2. the **whole text travels as plain lines, without LRC markers or timestamps**, in **one
+   request per song** (empty lines included, as newlines). Timestamps are never sent: the
+   endpoint detects one language per request, and a timestamped mixed-language LRC document
+   makes it detect the target language and return the block unchanged;
+3. the answer must keep the **same line structure** as the request (line count and blank
+   positions); only then is it realigned 1:1 to the original `time_ms`. A merged, split or
+   shifted line degrades **that song** to the existing line-by-line translation; if a line
+   still comes back empty, the call fails with `internal`. A shortened or realigned result
+   is never returned;
+4. when the detected language equals the target, the text is left unchanged;
+5. results are cached in memory per `(text, target)`.
 
 `languages()` currently advertises `ar, cs, da, de, el, en, es, fi, fr, hi, hu, id, it, ja,
 ko, nb, nl, pl, pt, ro, ru, sv, th, tr, uk, vi, zh`.
@@ -158,8 +165,8 @@ python3 -m venv .venv
 The offline fixtures are **real LRCLIB responses** (`test/fixtures/`). The live translation
 test skips when the unofficial endpoint throttles the runner's IP: that is a retryable
 provider answer, not a plugin failure. Lethal mutations checked by hand: mapping a 404 to an
-error, accepting the translated document without verifying its markers, and dropping
-`time_ms` in the translation — each one turns the suite red.
+error, reintroducing the timestamped LRC payload, skipping the line-count/structure check,
+and dropping `time_ms` in the translation — each one turns the suite red.
 
 ## Packaging
 

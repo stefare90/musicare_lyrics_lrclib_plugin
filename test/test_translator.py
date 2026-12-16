@@ -1,4 +1,6 @@
-"""Translation: alignment by timestamp, the line-by-line fallback, and batching."""
+"""Translation: whole-song block alignment, structure verification and fallback."""
+
+import re
 
 import pytest
 
@@ -16,15 +18,6 @@ from test._stubs import StubClient, google_client
 
 def _words(text):
     return text.replace("Hello", "Ciao").replace("Goodbye", "Addio")
-
-
-def _document(responder):
-    """Answer documents with ``responder`` and single lines with a plain word swap."""
-
-    def answer(query):
-        return responder(query) if "[" in query else _words(query)
-
-    return answer
 
 
 def test_translates_the_lines_and_keeps_their_timestamps():
@@ -51,43 +44,72 @@ def test_sends_the_target_language_and_the_unofficial_client_parameters():
         "client": "dict-chrome-ex",
         "sl": "auto",
         "tl": "it",
-        "q": "[00:00.000] Hello",
+        "q": "Hello",
     }
 
 
-def test_a_duplicated_marker_falls_back_to_line_by_line():
-    def duplicated(query):
-        # The second line's text is placed under a copy of the first marker: accepting the
-        # answer by position would hand "Addio" to the first line.
-        return "[00:00.000] Ciao\n[00:00.000] Addio\n[00:01.000] Addio"
-
-    translator = Translator(google_client(_document(duplicated)))
+def test_the_timestamped_lrc_document_is_no_longer_sent():
+    client = google_client(_words)
+    translator = Translator(client)
 
     result = translator.translate_lyrics(
         Lyrics(synced_lines=[LyricsLine(0, "Hello"), LyricsLine(1000, "Goodbye")]), "it"
     )
 
+    query = client.calls[0][1]["q"]
+    assert query == "Hello\nGoodbye"
+    assert not re.search(r"\[\d{1,3}:\d{2}", query)
     assert [line.text for line in result.synced_lines] == ["Ciao", "Addio"]
 
 
-def test_a_missing_marker_falls_back_to_line_by_line():
-    def dropped(query):
-        return "[00:00.000] Ciao\nAddio"
+HOLA_LINES = [
+    "I say hola, hola",
+    "Ciao, come stai?",
+    "I say goodbye",
+    "",
+    "Non so dove andare",
+    "Hold me tonight",
+]
+HOLA_ITALIAN = [
+    "Dico hola, hola",
+    "Ciao, come stai?",
+    "Dico addio",
+    "",
+    "Non so dove andare",
+    "Stringimi stanotte",
+]
 
-    translator = Translator(google_client(_document(dropped)))
 
-    result = translator.translate_lyrics(
-        Lyrics(synced_lines=[LyricsLine(0, "Hello"), LyricsLine(1000, "Goodbye")]), "it"
-    )
+def test_hola_bilingual_song_is_translated_as_a_whole_block():
+    def answer(url, params):
+        query = params["q"]
+        if re.search(r"\[\d{1,3}:\d{2}", query):
+            # Measured provider behaviour (15/12): one detection per request; the
+            # timestamped mixed-language document is detected as the target and returned
+            # unchanged. The old LRC payload therefore left the English lines English.
+            return [[query, "it"]]
+        return [["\n".join(HOLA_ITALIAN), "en"]]
 
-    assert [line.text for line in result.synced_lines] == ["Ciao", "Addio"]
+    client = StubClient(answer)
+    translator = Translator(client)
+    lines = [LyricsLine(index * 1000, text) for index, text in enumerate(HOLA_LINES)]
+
+    result = translator.translate_lyrics(Lyrics(synced_lines=lines), "it")
+
+    assert [line.time_ms for line in result.synced_lines] == [
+        index * 1000 for index in range(len(HOLA_LINES))
+    ]
+    assert [line.text for line in result.synced_lines] == HOLA_ITALIAN
+    assert len(client.calls) == 1
+    assert client.calls[0][1]["q"] == "\n".join(HOLA_LINES)
+    assert not re.search(r"\[\d{1,3}:\d{2}", client.calls[0][1]["q"])
 
 
-def test_a_marker_moved_to_the_end_is_realigned_line_by_line():
-    def moved(query):
-        return "Ciao [00:00.000]\nAddio [00:01.000]"
+def test_a_merged_line_falls_back_to_line_by_line():
+    def merged(query):
+        return "Ciao Addio" if "\n" in query else _words(query)
 
-    translator = Translator(google_client(_document(moved)))
+    translator = Translator(google_client(merged))
 
     result = translator.translate_lyrics(
         Lyrics(synced_lines=[LyricsLine(0, "Hello"), LyricsLine(1000, "Goodbye")]), "it"
@@ -97,15 +119,36 @@ def test_a_marker_moved_to_the_end_is_realigned_line_by_line():
     assert [line.text for line in result.synced_lines] == ["Ciao", "Addio"]
 
 
-def test_documents_are_batched_by_fifteen_lines():
+def test_a_changed_blank_line_structure_falls_back_to_line_by_line():
+    def collapsed(query):
+        return "Ciao\nAddio" if "\n\n" in query else _words(query)
+
+    translator = Translator(google_client(collapsed))
+
+    result = translator.translate_lyrics(
+        Lyrics(
+            synced_lines=[
+                LyricsLine(0, "Hello"),
+                LyricsLine(1000, ""),
+                LyricsLine(2000, "Goodbye"),
+            ]
+        ),
+        "it",
+    )
+
+    assert [line.time_ms for line in result.synced_lines] == [0, 1000, 2000]
+    assert [line.text for line in result.synced_lines] == ["Ciao", "", "Addio"]
+
+
+def test_the_whole_song_is_translated_in_one_request():
     lines = [LyricsLine(index * 1000, f"line {index}") for index in range(31)]
     client = google_client(lambda query: query)
     translator = Translator(client)
 
     translator.translate_lyrics(Lyrics(synced_lines=lines), "it")
 
-    assert len(client.calls) == 3
-    assert [call[1]["q"].count("\n") + 1 for call in client.calls] == [15, 15, 1]
+    assert len(client.calls) == 1
+    assert client.calls[0][1]["q"] == "\n".join(line.text for line in lines)
 
 
 def test_the_detected_language_equal_to_the_target_leaves_the_text_alone():
@@ -118,7 +161,7 @@ def test_the_detected_language_equal_to_the_target_leaves_the_text_alone():
     assert result.synced_lines == [LyricsLine(0, "Hello")]
 
 
-def test_duplicate_timestamps_skip_the_document_mode():
+def test_duplicate_timestamps_keep_their_positions():
     client = google_client(_words)
     translator = Translator(client)
 
@@ -127,6 +170,7 @@ def test_duplicate_timestamps_skip_the_document_mode():
     )
 
     assert [line.text for line in result.synced_lines] == ["Ciao", "Addio"]
+    assert [line.time_ms for line in result.synced_lines] == [0, 0]
     assert all("[" not in call[1]["q"] for call in client.calls)
 
 

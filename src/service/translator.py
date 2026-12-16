@@ -1,22 +1,23 @@
 """On-demand translation through Google's **unofficial** translate endpoint.
 
-The timestamps of the LRC document double as separators and as fingerprints: the whole
-block travels with its markers, and the answer is accepted only if the marker sequence
-comes back identical (count, values, order). Then the text is reassociated **by
-timestamp**, never by position; otherwise that block is translated line by line. A
-translation that cannot preserve the sequence is an error, never a realigned result.
+The whole song travels as plain text without LRC markers, in one request, and the answer
+must keep the same line structure before it is realigned 1:1 to the original timestamps;
+if it does not, the fallback translates line by line. Timestamps are deliberately not
+sent: the endpoint detects one language per request (measured 15/12/2026), and a mixed
+language LRC document with markers makes it detect the target language and return the
+whole block unchanged.
 
 Two provider facts are load-bearing and measured (11/12/2026):
 - the frontend is ``clients5.google.com/translate_a/t`` (``client=dict-chrome-ex``), not
   ``translate_a/single``: the latter answers **429** to this client from a Python TLS
   stack (curl gets 200 with the same headers), while this host serves the same engine and
-  returns ``[[translated, detected]]`` with the markers and newlines intact;
+  returns ``[[translated, detected]]`` with newlines intact;
 - ``tl`` is required (a 400 without it), and when the detected language equals the target
   the returned text is already unchanged.
 """
 
 from collections import OrderedDict
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from musicare_lyrics_plugin_sdk import (
     InternalError,
@@ -27,14 +28,10 @@ from musicare_lyrics_plugin_sdk import (
 )
 from musicare_plugin_http import HttpClient
 
-from ..shared.lrc import format_lrc, parse_lrc
-
 ENDPOINT = "https://clients5.google.com/translate_a/t"
 # The unofficial endpoint has no published budget: one request per second stays polite
-# when a song needs several batches, and it is what a burst gets throttled for.
+# for one request per song, and it is what a burst gets throttled for.
 TRANSLATE_RATE_LIMITS = {"clients5.google.com": 1.0}
-# GET with the whole document in the query string: ~15 lines keeps the URL small.
-BATCH_LINES = 15
 CACHE_SIZE = 64
 LANGUAGES = [
     "ar", "cs", "da", "de", "el", "en", "es", "fi", "fr", "hi", "hu", "id", "it",
@@ -72,53 +69,17 @@ class Translator:
     def _translate_lines(
         self, lines: Sequence[LyricsLine], target: str
     ) -> List[LyricsLine]:
-        starts = [line.time_ms for line in lines]
-        if len(set(starts)) != len(starts):
-            # Two lines share a start: "by timestamp" would merge them, so do not try.
-            return self._translate_lines_individually(lines, target)
-
-        translated: Dict[int, str] = {}
-        pending = [line for line in lines if line.text]
-        for batch in _batches(pending, BATCH_LINES):
-            aligned = self._translate_document(batch, target)
-            if aligned is None:
-                for line in batch:
-                    translated[line.time_ms] = self._translate_line(line.text, target)
-            else:
-                translated.update(aligned)
-
+        texts = [line.text for line in lines]
+        translated = self._translate_block(texts, target)
+        if translated is None:
+            translated = [
+                self._translate_line(text, target) if text.strip() else text
+                for text in texts
+            ]
         return [
-            LyricsLine(line.time_ms, translated[line.time_ms] if line.text else "")
-            for line in lines
+            LyricsLine(line.time_ms, text)
+            for line, text in zip(lines, translated)
         ]
-
-    def _translate_lines_individually(
-        self, lines: Sequence[LyricsLine], target: str
-    ) -> List[LyricsLine]:
-        return [
-            LyricsLine(
-                line.time_ms,
-                self._translate_line(line.text, target) if line.text else "",
-            )
-            for line in lines
-        ]
-
-    def _translate_document(
-        self, batch: Sequence[LyricsLine], target: str
-    ) -> Optional[Dict[int, str]]:
-        answer = self._translate_text(format_lrc(batch), target)
-        parsed = parse_lrc(answer)
-        expected = [line.time_ms for line in batch]
-        if [line.time_ms for line in parsed] != expected:
-            return None
-
-        translated: Dict[int, str] = {}
-        for line in parsed:
-            text = line.text.strip()
-            if not text:
-                return None
-            translated[line.time_ms] = text
-        return translated
 
     def _translate_line(self, text: str, target: str) -> str:
         translated = self._translate_text(text, target).strip()
@@ -128,30 +89,29 @@ class Translator:
 
     def _translate_plain(self, text: str, target: str) -> str:
         original = text.split("\n")
-        positions = [index for index, line in enumerate(original) if line.strip()]
-        payload = [original[index].strip() for index in positions]
-
-        translated: List[str] = []
-        for batch in _batches(payload, BATCH_LINES):
-            aligned = self._translate_block(batch, target)
-            if aligned is None:
-                aligned = [self._translate_line(line, target) for line in batch]
-            translated.extend(aligned)
-
-        output = list(original)
-        for index, value in zip(positions, translated):
-            output[index] = value
-        return "\n".join(output)
+        translated = self._translate_block(original, target)
+        if translated is None:
+            translated = [
+                self._translate_line(line.strip(), target) if line.strip() else line
+                for line in original
+            ]
+        return "\n".join(translated)
 
     def _translate_block(
-        self, batch: Sequence[str], target: str
+        self, texts: Sequence[str], target: str
     ) -> Optional[List[str]]:
-        answer = self._translate_text("\n".join(batch), target)
-        lines = [line.strip() for line in answer.split("\n") if line.strip()]
-        # A merged or split line changes the count: the block cannot be reassembled safely.
-        if len(lines) != len(batch):
+        answer = self._translate_text("\n".join(texts), target)
+        lines = answer.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        # The whole song is one request: line count and blank positions must survive,
+        # otherwise realigning 1:1 would put lyrics on the wrong timestamps.
+        if len(lines) != len(texts):
             return None
-        return lines
+        aligned: List[str] = []
+        for original, translated in zip(texts, lines):
+            if bool(original.strip()) != bool(translated.strip()):
+                return None
+            aligned.append(translated.strip() if original.strip() else original)
+        return aligned
 
     def _translate_text(self, text: str, target: str) -> str:
         key = (target, text)
@@ -181,10 +141,6 @@ class Translator:
             self._cache.popitem(last=False)
         return translated
 
-
-def _batches(items: Sequence[str], size: int) -> Iterable[Sequence[str]]:
-    for start in range(0, len(items), size):
-        yield items[start : start + size]
 
 
 def _parse(payload: object) -> Tuple[str, str]:
