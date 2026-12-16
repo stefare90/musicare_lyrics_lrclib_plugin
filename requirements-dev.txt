@@ -2,7 +2,6 @@
 
 # Development tooling (never vendored into plugin.zip: only requirements.txt is).
 pytest>=8.0
-# The lyrics contract 1.0.0 is not merged yet: the SDK is consumed from feat/lyrics
-# until Fase 4 promotes that branch to main.
-git+https://github.com/stefare90/musicare_plugin_sdk.git@feat/lyrics#subdirectory=python/sdk
-git+https://github.com/stefare90/musicare_plugin_sdk.git@feat/lyrics#subdirectory=python/plugin_builder
+# The lyrics contract 1.0.0 is merged on main.
+git+https://github.com/stefare90/musicare_plugin_sdk.git@main#subdirectory=python/sdk
+git+https://github.com/stefare90/musicare_plugin_sdk.git@main#subdirectory=python/plugin_builder
