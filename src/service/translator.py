@@ -100,18 +100,30 @@ class Translator:
     def _translate_block(
         self, texts: Sequence[str], target: str
     ) -> Optional[List[str]]:
-        answer = self._translate_text("\n".join(texts), target)
+        leading = 0
+        while leading < len(texts) and not texts[leading].strip():
+            leading += 1
+        if leading == len(texts):
+            return list(texts)
+        trailing = len(texts)
+        while trailing > leading and not texts[trailing - 1].strip():
+            trailing -= 1
+
+        core = texts[leading:trailing]
+        # The endpoint truncates leading and trailing newlines while keeping internal
+        # blank lines, so only the non-blank core travels; edge blanks are restored here.
+        answer = self._translate_text("\n".join(core), target)
         lines = answer.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         # The whole song is one request: line count and blank positions must survive,
         # otherwise realigning 1:1 would put lyrics on the wrong timestamps.
-        if len(lines) != len(texts):
+        if len(lines) != len(core):
             return None
         aligned: List[str] = []
-        for original, translated in zip(texts, lines):
+        for original, translated in zip(core, lines):
             if bool(original.strip()) != bool(translated.strip()):
                 return None
             aligned.append(translated.strip() if original.strip() else original)
-        return aligned
+        return [*texts[:leading], *aligned, *texts[trailing:]]
 
     def _translate_text(self, text: str, target: str) -> str:
         key = (target, text)

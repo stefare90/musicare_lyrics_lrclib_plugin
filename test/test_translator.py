@@ -140,6 +140,80 @@ def test_a_changed_blank_line_structure_falls_back_to_line_by_line():
     assert [line.text for line in result.synced_lines] == ["Ciao", "", "Addio"]
 
 
+def _trimming_endpoint(responder=_words):
+    def answer(url, params):
+        # Measured provider behaviour: leading/trailing newlines are truncated, internal
+        # blank lines survive.
+        return [[responder(params["q"].strip("\n")), "en"]]
+
+    return StubClient(answer)
+
+
+def test_a_trailing_blank_line_is_stripped_and_restored_in_one_request():
+    client = _trimming_endpoint()
+    texts = ["Hello", "Goodbye", ""]
+    lines = [LyricsLine(index * 1000, text) for index, text in enumerate(texts)]
+
+    result = Translator(client).translate_lyrics(Lyrics(synced_lines=lines), "it")
+
+    assert len(client.calls) == 1
+    assert client.calls[0][1]["q"] == "Hello\nGoodbye"
+    assert [line.text for line in result.synced_lines] == ["Ciao", "Addio", ""]
+    assert [line.time_ms for line in result.synced_lines] == [0, 1000, 2000]
+
+
+def test_leading_blank_lines_are_stripped_and_restored_in_one_request():
+    client = _trimming_endpoint()
+    texts = ["", "", "Hello", "Goodbye"]
+    lines = [LyricsLine(index * 1000, text) for index, text in enumerate(texts)]
+
+    result = Translator(client).translate_lyrics(Lyrics(synced_lines=lines), "it")
+
+    assert len(client.calls) == 1
+    assert client.calls[0][1]["q"] == "Hello\nGoodbye"
+    assert [line.text for line in result.synced_lines] == ["", "", "Ciao", "Addio"]
+
+
+def test_internal_blank_lines_survive_the_block_request():
+    client = _trimming_endpoint()
+    texts = ["Hello", "", "Goodbye"]
+    lines = [LyricsLine(index * 1000, text) for index, text in enumerate(texts)]
+
+    result = Translator(client).translate_lyrics(Lyrics(synced_lines=lines), "it")
+
+    assert len(client.calls) == 1
+    assert client.calls[0][1]["q"] == "Hello\n\nGoodbye"
+    assert [line.text for line in result.synced_lines] == ["Ciao", "", "Addio"]
+
+
+def test_a_broken_core_with_edge_blanks_falls_back_to_line_by_line():
+    def endpoint(url, params):
+        query = params["q"]
+        return [["Ciao Addio" if "\n" in query else _words(query), "en"]]
+
+    client = StubClient(endpoint)
+    texts = ["", "Hello", "Goodbye", ""]
+    lines = [LyricsLine(index * 1000, text) for index, text in enumerate(texts)]
+
+    result = Translator(client).translate_lyrics(Lyrics(synced_lines=lines), "it")
+
+    assert [line.text for line in result.synced_lines] == ["", "Ciao", "Addio", ""]
+    assert [line.time_ms for line in result.synced_lines] == [0, 1000, 2000, 3000]
+    assert len(client.calls) == 3
+
+
+def test_plain_text_with_internal_blanks_is_one_request():
+    client = google_client(_words)
+
+    result = Translator(client).translate_lyrics(
+        Lyrics(plain_text="Hello\n\nGoodbye"), "it"
+    )
+
+    assert result.plain_text == "Ciao\n\nAddio"
+    assert len(client.calls) == 1
+    assert client.calls[0][1]["q"] == "Hello\n\nGoodbye"
+
+
 def test_the_whole_song_is_translated_in_one_request():
     lines = [LyricsLine(index * 1000, f"line {index}") for index in range(31)]
     client = google_client(lambda query: query)

@@ -109,14 +109,16 @@ How alignment is kept:
 1. only the representation the host shows is translated (the synchronized lines when there
    are any, otherwise the plain text); the other is returned untouched;
 2. the **whole text travels as plain lines, without LRC markers or timestamps**, in **one
-   request per song** (empty lines included, as newlines). Timestamps are never sent: the
-   endpoint detects one language per request, and a timestamped mixed-language LRC document
-   makes it detect the target language and return the block unchanged;
-3. the answer must keep the **same line structure** as the request (line count and blank
-   positions); only then is it realigned 1:1 to the original `time_ms`. A merged, split or
-   shifted line degrades **that song** to the existing line-by-line translation; if a line
-   still comes back empty, the call fails with `internal`. A shortened or realigned result
-   is never returned;
+   request per song**. Leading and trailing blank lines are stripped before sending and
+   restored afterwards, because the endpoint truncates edge newlines while preserving
+   internal blank lines. Timestamps are never sent: the endpoint detects one language per
+   request, and a timestamped mixed-language LRC document makes it detect the target
+   language and return the block unchanged;
+3. the answer must keep the **same line structure** as the non-blank core sent (line count
+   and internal blank positions); only then is it realigned 1:1 to the original `time_ms`.
+   A merged, split or shifted line degrades **that song** to the existing line-by-line
+   translation; if a line still comes back empty, the call fails with `internal`. A
+   shortened or realigned result is never returned;
 4. when the detected language equals the target, the text is left unchanged;
 5. results are cached in memory per `(text, target)`.
 
